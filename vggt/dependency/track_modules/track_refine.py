@@ -106,24 +106,19 @@ def refine_track(
     # extracted_patches: (B*S) x N x C_in x Psize x Psize
     extracted_patches = content_to_extract[batch_indices, :, topleft[..., 1], topleft[..., 0]]
 
-    if chunk < 0:
-        # Extract image patches based on top left corners
-        # Feed patches to fine fent for features
-        patch_feat = fine_fnet(extracted_patches.reshape(B * S * N, C_in, psize, psize))
+    patches = extracted_patches.reshape(B * S * N, C_in, psize, psize)
+    if chunk < 0 or patches.shape[0] <= chunk:
+        patch_feat = fine_fnet(patches)
     else:
-        patches = extracted_patches.reshape(B * S * N, C_in, psize, psize)
-
-        patch_feat_list = []
-        for p in torch.split(patches, chunk):
-            patch_feat_list += [fine_fnet(p)]
-        patch_feat = torch.cat(patch_feat_list, 0)
+        patch_feat = torch.cat([fine_fnet(p) for p in torch.split(patches, chunk)], dim=0)
 
     C_out = patch_feat.shape[1]
 
-    # Refine the coarse tracks by fine_tracker
-    # reshape back to B x S x N x C_out x Psize x Psize
-    patch_feat = patch_feat.reshape(B, S, N, C_out, psize, psize)
-    patch_feat = rearrange(patch_feat, "b s n c p q -> (b n) s c p q")
+    # CorrBlock flattens the track and frame dimensions for pooling and correlation.
+    # Pack them once here so the original patch features can be freed before tracking.
+    patch_feat = rearrange(patch_feat, "(b s n) c p q -> (b n) s c p q", b=B, s=S, n=N)
+    if not compute_score:
+        patch_feat = patch_feat.contiguous()
 
     # Prepare for the query points for fine tracker
     # They are relative to the patch left top corner,
